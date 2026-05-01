@@ -16,12 +16,39 @@ jobs:
       - name: 🏗️ Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version: "1.25"
+          cache: true
 
       - name: 📦 Build MailBot binary
         run: |
-          go build -o mailbot ./src
-          go build -o mailbot_timecard ./batch
+          mkdir -p dist
+
+          # 常時起動用 (x86_64 Linux)
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+            -trimpath \
+            -buildvcs=true \
+            -ldflags="-s -w" \
+            -o dist/mailbot \
+            ./src
+
+          # batch用 (Raspberry Pi / aarch64 Linux)
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
+            -trimpath \
+            -buildvcs=true \
+            -ldflags="-s -w" \
+            -o dist/mailbot_timecard \
+            ./batch
+
+      - name: ✅ Test
+        run: |
+          go test ./...
+
+      - name: ⬆️ Upload batch artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mailbot_timecard-linux-arm64
+          path: dist/mailbot_timecard
+          if-no-files-found: error
 
       - name: 🔐 Setup SSH key
         run: |
@@ -30,7 +57,6 @@ jobs:
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
 
-      # 二重起動チェック
       - name: 🛑 Stop service if exists
         run: |
           ssh -i key.pem -o StrictHostKeyChecking=no ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} <<'EOF'
@@ -44,10 +70,15 @@ jobs:
 
       - name: 🚀 Deploy to VPS
         run: |
-          scp -i key.pem -o StrictHostKeyChecking=no mailbot ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/opt/mailbot/mailbot
-          scp -i key.pem -o StrictHostKeyChecking=no mailbot_timecard ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/opt/mailbot/mailbot_timecard
-          scp -i key.pem -o StrictHostKeyChecking=no -r config tmpl ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/opt/mailbot/
-          scp -i key.pem -o StrictHostKeyChecking=no -r ./batch/approval ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/opt/mailbot/approval
+          scp -i key.pem -o StrictHostKeyChecking=no dist/mailbot \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/opt/mailbot/mailbot
+
+          scp -i key.pem -o StrictHostKeyChecking=no -r config tmpl \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/opt/mailbot/
+
+          scp -i key.pem -o StrictHostKeyChecking=no -r ./batch/approval \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/opt/mailbot/approval
+
           ssh -i key.pem -o StrictHostKeyChecking=no ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} <<'EOF'
           chmod +x /opt/mailbot/approval/approval.sh
           chmod 600 /opt/mailbot/approval/approval.env
